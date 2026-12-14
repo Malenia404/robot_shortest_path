@@ -1,0 +1,896 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Robot Path Planning: Greedy Best-First vs Bidirectional BFS</title>
+<style>
+  :root{
+    --bg:#0a0f1f; --bg2:#0f1730; --panel:#121c36; --panel2:#16223f;
+    --line:#243257; --cyan:#22d3ee; --blue:#3b82f6; --purple:#a855f7;
+    --green:#22c55e; --red:#ef4444; --amber:#f59e0b;
+    --text:#e6ecff; --muted:#8aa0c8;
+    --greedy:#f59e0b; --bbfsA:#22d3ee; --bbfsB:#a855f7;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:radial-gradient(1200px 600px at 20% -10%, #14224a 0%, var(--bg) 55%) fixed;
+    color:var(--text);
+    font-family:'Segoe UI',Inter,system-ui,-apple-system,sans-serif;
+    min-height:100vh;
+  }
+  header{
+    padding:22px 28px 14px; border-bottom:1px solid var(--line);
+    background:linear-gradient(180deg,rgba(18,28,54,.9),rgba(18,28,54,.4));
+    backdrop-filter:blur(8px);
+  }
+  header h1{
+    margin:0;font-size:1.55rem;letter-spacing:.3px;
+    background:linear-gradient(90deg,var(--cyan),var(--blue),var(--purple));
+    -webkit-background-clip:text;background-clip:text;color:transparent;
+  }
+  header p{margin:6px 0 0;color:var(--muted);font-size:.92rem}
+
+  .layout{
+    display:grid; grid-template-columns: 1fr 360px; gap:18px;
+    padding:18px 24px 40px; max-width:1500px; margin:0 auto;
+  }
+  @media (max-width:1100px){ .layout{grid-template-columns:1fr} }
+
+  .card{
+    background:linear-gradient(180deg,var(--panel),var(--panel2));
+    border:1px solid var(--line); border-radius:16px; padding:16px;
+    box-shadow:0 10px 30px rgba(0,0,0,.35);
+  }
+  .card h2{
+    margin:0 0 12px;color:var(--cyan);letter-spacing:.4px;
+    text-transform:uppercase;font-size:.82rem;
+  }
+
+  /* ---- GRID ---- */
+  #gridWrap{ position:relative; display:flex; justify-content:center; }
+  #grid{
+    position:relative; display:grid; gap:1px; background:var(--line);
+    border:1px solid var(--line); border-radius:10px; overflow:hidden;
+    user-select:none; touch-action:none;
+  }
+  .cell{
+    width:26px;height:26px; background:#0c1430; position:relative;
+    transition:background .08s linear;
+  }
+  .cell.wall{background:#33406b;box-shadow:inset 0 0 0 1px #44558a}
+  .cell.goal{background:rgba(239,68,68,.18)}
+  .cell.explored-greedy{background:rgba(245,158,11,.55)}
+  .cell.explored-bfsA{background:rgba(34,211,238,.55)}
+  .cell.explored-bfsB{background:rgba(168,85,247,.55)}
+  .cell.meet{background:rgba(255,255,255,.85) !important}
+  .cell.path{background:rgba(34,197,94,.85)}
+
+  .robot,.goal-icon{
+    position:absolute; inset:0;
+    display:flex;align-items:center;justify-content:center;
+    pointer-events:none; z-index:5;
+  }
+  .robot{
+    transition:left .12s linear, top .12s linear;
+    filter:drop-shadow(0 0 6px rgba(34,211,238,.9));
+  }
+  .robot span{animation:bob 1.4s ease-in-out infinite}
+  @keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-2px)}}
+  .goal-icon span{animation:pulse 1.6s ease-in-out infinite}
+  @keyframes pulse{0%,100%{filter:drop-shadow(0 0 2px #ef4444)}50%{filter:drop-shadow(0 0 8px #ef4444)}}
+
+  /* ---- CONTROLS ---- */
+  .controls{display:flex;flex-direction:column;gap:14px}
+  .row{display:flex;gap:8px;flex-wrap:wrap}
+  button{
+    cursor:pointer;border:1px solid var(--line);background:#18264a;color:var(--text);
+    padding:9px 12px;border-radius:9px;font-size:.86rem;font-weight:600;
+    transition:.15s;flex:1;min-width:110px;
+  }
+  button:hover{background:#22355f;border-color:var(--cyan);transform:translateY(-1px)}
+  button:active{transform:translateY(0)}
+  button.primary{background:linear-gradient(90deg,var(--blue),var(--purple));border:none}
+  button.primary:hover{filter:brightness(1.12)}
+  button:disabled{opacity:.45;cursor:not-allowed;transform:none}
+  select,input[type=range]{
+    width:100%;background:#0f1a36;color:var(--text);
+    border:1px solid var(--line);border-radius:8px;padding:8px;
+  }
+  label.small{font-size:.74rem;color:var(--muted);display:block;margin-bottom:4px;letter-spacing:.3px}
+  .seg{display:flex;gap:6px}
+  .seg button{padding:8px 10px;font-size:.8rem}
+  .seg button.active{background:linear-gradient(90deg,var(--cyan),var(--blue));border:none;color:#04122a}
+
+  /* ---- RESULTS ---- */
+  .results{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .res-card{background:#0e1834;border:1px solid var(--line);border-radius:12px;padding:12px}
+  .res-card h3{margin:0 0 8px;font-size:.9rem}
+  .res-card.greedy h3{color:var(--greedy)}
+  .res-card.bfs h3{color:var(--bbfsA)}
+  .res-row{display:flex;justify-content:space-between;font-size:.8rem;padding:4px 0;border-bottom:1px dashed #1e2d52}
+  .res-row:last-child{border:none}
+  .res-row .k{color:var(--muted)} .res-row .v{font-weight:700}
+  .ok{color:var(--green)} .bad{color:var(--red)}
+
+  .legend{display:flex;flex-wrap:wrap;gap:10px;font-size:.75rem;color:var(--muted)}
+  .legend i{width:12px;height:12px;border-radius:3px;display:inline-block;margin-right:5px;vertical-align:middle}
+  .lg-greedy{background:var(--greedy)} .lg-bfsA{background:var(--bbfsA)}
+  .lg-bfsB{background:var(--bbfsB)} .lg-path{background:var(--green)}
+  .lg-wall{background:#33406b} .lg-meet{background:#fff}
+
+  .edu p,.edu li{font-size:.88rem;line-height:1.6;color:#cfdaf2}
+  .edu h3{color:var(--cyan);margin:18px 0 6px;font-size:1rem}
+  .edu code{background:#0c1732;padding:2px 6px;border-radius:5px;color:#8ee6ff}
+  .formula{
+    background:#0c1732;border:1px solid var(--line);border-radius:10px;
+    padding:10px;text-align:center;font-family:Consolas,monospace;
+    color:#8ee6ff;margin:8px 0;
+  }
+  .note{font-size:.78rem;color:var(--muted);margin-top:8px}
+  .status{margin-top:8px;font-size:.85rem;color:var(--cyan);min-height:20px;font-weight:600}
+  .spinner{
+    display:inline-block;width:12px;height:12px;border:2px solid #2a3a66;
+    border-top-color:var(--cyan);border-radius:50%;animation:spin .7s linear infinite;
+    vertical-align:middle;margin-right:6px;
+  }
+  @keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<header>
+  <h1>🤖 Robot Path Planning — Greedy Best-First vs Bidirectional BFS</h1>
+  <p>Interactive 2D maze simulator &amp; algorithm comparison dashboard · Robotics University Project</p>
+</header>
+
+<div class="layout">
+  <div>
+    <div class="card">
+      <h2>Interactive Maze</h2>
+      <div id="gridWrap"><div id="grid"></div></div>
+      <div class="legend" style="margin-top:12px">
+        <span><i class="lg-wall"></i>Wall</span>
+        <span><i class="lg-greedy"></i>Greedy explored</span>
+        <span><i class="lg-bfsA"></i>BFS from Start</span>
+        <span><i class="lg-bfsB"></i>BFS from Goal</span>
+        <span><i class="lg-meet"></i>Meeting point</span>
+        <span><i class="lg-path"></i>Final path</span>
+      </div>
+      <div class="status" id="status">Ready. Left-drag to draw walls. Right-drag to erase.</div>
+    </div>
+
+    <div class="card" style="margin-top:18px">
+      <h2>Algorithm Results</h2>
+      <div class="results">
+        <div class="res-card greedy">
+          <h3>🟡 Greedy Best-First</h3>
+          <div class="res-row"><span class="k">Time</span><span class="v" id="g-time">—</span></div>
+          <div class="res-row"><span class="k">Visited</span><span class="v" id="g-visited">—</span></div>
+          <div class="res-row"><span class="k">Explored</span><span class="v" id="g-explored">—</span></div>
+          <div class="res-row"><span class="k">Path Length</span><span class="v" id="g-path">—</span></div>
+          <div class="res-row"><span class="k">Reached</span><span class="v" id="g-reached">—</span></div>
+          <div class="res-row"><span class="k">Optimal?</span><span class="v" id="g-optimal">—</span></div>
+        </div>
+        <div class="res-card bfs">
+          <h3>🔵 Bidirectional BFS</h3>
+          <div class="res-row"><span class="k">Time</span><span class="v" id="b-time">—</span></div>
+          <div class="res-row"><span class="k">Visited</span><span class="v" id="b-visited">—</span></div>
+          <div class="res-row"><span class="k">Explored</span><span class="v" id="b-explored">—</span></div>
+          <div class="res-row"><span class="k">Path Length</span><span class="v" id="b-path">—</span></div>
+          <div class="res-row"><span class="k">Reached</span><span class="v" id="b-reached">—</span></div>
+          <div class="res-row"><span class="k">Optimal?</span><span class="v" id="b-optimal">—</span></div>
+        </div>
+      </div>
+      <p class="note">⏱ Times are measured with <code>performance.now()</code> on this device and vary between runs. Bidirectional BFS guarantees a shortest path (unweighted grid). Greedy Best-First does <b>not</b> guarantee optimality.</p>
+    </div>
+
+    <div class="card edu" style="margin-top:18px">
+      <h2>📚 Educational Section</h2>
+      <h3>Greedy Best-First Search</h3>
+      <p>Greedy Best-First Search expands the node that appears closest to the goal according to a heuristic. It is "greedy" because it always picks the most promising option <em>right now</em>, ignoring the cost already paid to get there.</p>
+      <div class="formula">h(n) = |x₁ − x₂| + |y₁ − y₂| &nbsp;&nbsp;(Manhattan Distance)</div>
+      <ul>
+        <li><b>How it works:</b> push Start into a priority queue ordered by h(n); pop the lowest-h node; push its neighbors with their h(n); stop when Goal is popped.</li>
+        <li><b>Advantages:</b> very fast, explores far fewer nodes, low memory in open grids.</li>
+        <li><b>Disadvantages:</b> <b>not optimal</b> — can take a long detour, can get trapped in dead-ends, and may explore many nodes in mazes with misleading heuristics.</li>
+        <li><b>Why not shortest?</b> It uses only h(n), never g(n). It does not know how expensive the path so far is, so it can walk away from the goal and return.</li>
+      </ul>
+
+      <h3>Bidirectional Breadth-First Search</h3>
+      <p>Bidirectional BFS runs two BFS searches at the same time — one from Start, one from Goal — and stops when the two frontiers meet.</p>
+      <ul>
+        <li><b>How it works:</b> maintain two FIFO queues and two visited maps; expand one node from each side alternately; the first common node is the meeting point; reconstruct the path by joining the start-side parent chain with the goal-side parent chain.</li>
+        <li><b>Advantages:</b> <b>guarantees the shortest path</b> in an unweighted grid, and explores roughly half the depth of a single BFS (≈ 2·b^(d/2) instead of b^d).</li>
+        <li><b>Disadvantages:</b> more bookkeeping (two parent maps, two frontiers), and it needs the goal to be known in advance — which is fine for path planning.</li>
+      </ul>
+
+      <h3>Key Difference</h3>
+      <p>Greedy uses a heuristic and chases the goal — fast but not optimal. Bidirectional BFS ignores heuristics and searches from both ends — slower per node but guarantees the shortest path.</p>
+    </div>
+  </div>
+
+  <div class="card controls" style="align-self:start;position:sticky;top:14px">
+    <h2>Controls</h2>
+
+    <div>
+      <label class="small">Algorithm</label>
+      <div class="seg" id="algoSeg">
+        <button data-algo="greedy" class="active">Greedy</button>
+        <button data-algo="bfs">Bi-BFS</button>
+        <button data-algo="both">Both</button>
+      </div>
+    </div>
+
+    <div>
+      <label class="small">Maze Difficulty</label>
+      <select id="difficulty">
+        <option value="easy">Easy</option>
+        <option value="medium" selected>Medium</option>
+        <option value="hard">Hard</option>
+      </select>
+    </div>
+
+    <div>
+      <label class="small">Animation Speed</label>
+      <input type="range" id="speed" min="1" max="60" value="18" />
+    </div>
+
+    <div class="row">
+      <button id="btnStart" class="primary">▶ Start Search</button>
+      <button id="btnAnimate">🤖 Animate Robot</button>
+    </div>
+    <div class="row">
+      <button id="btnPause">⏸ Pause</button>
+      <button id="btnResume">⏯ Resume</button>
+      <button id="btnReset">↺ Reset</button>
+    </div>
+    <div class="row">
+      <button id="btnRandom">🎲 Random Maze</button>
+      <button id="btnClear">🧹 Clear</button>
+    </div>
+
+    <div>
+      <label class="small">Predefined Mazes</label>
+      <select id="preset">
+        <option value="">— choose —</option>
+        <option value="empty">Empty grid</option>
+        <option value="corridor">Single corridor</option>
+        <option value="maze1">Maze 1 (medium)</option>
+        <option value="maze2">Maze 2 (hard)</option>
+        <option value="maze3">Maze 3 (multiple paths)</option>
+        <option value="unreachable">Unreachable goal</option>
+        <option value="near">Start &amp; goal near</option>
+      </select>
+    </div>
+
+    <p class="note">Left-click / drag = draw wall · Right-click / drag = erase wall · Click robot → move start · Click flag → move goal</p>
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   ROBOT PATH PLANNING — Greedy Best-First vs Bidirectional BFS
+   ============================================================ */
+
+const ROWS = 20, COLS = 20;
+const CELL = 26, GAP = 1, BORDER = 1;
+const gridEl = document.getElementById('grid');
+const statusEl = document.getElementById('status');
+
+let walls = new Set();
+let start = {r:1,c:1};
+let goal  = {r:ROWS-2,c:COLS-2};
+let cellEls = [];
+let robotEl = null, goalIconEl = null;
+
+let currentAlgo = 'greedy';
+let animation = null;
+let searchAnimations = [];
+
+const key = (r,c) => r + ',' + c;
+const inBounds = (r,c) => r>=0 && r<ROWS && c>=0 && c<COLS;
+const isWall = (r,c) => walls.has(key(r,c));
+
+function neighbors(r,c){
+  const out = [];
+  const dirs = [[-1,0],[1,0],[0,-1],[0,1]];
+  for (const [dr,dc] of dirs){
+    const nr=r+dr, nc=c+dc;
+    if (inBounds(nr,nc) && !isWall(nr,nc)) out.push({r:nr,c:nc});
+  }
+  return out;
+}
+function manhattan(a,b){ return Math.abs(a.r-b.r)+Math.abs(a.c-b.c); }
+
+/* ---------- GRID BUILD ---------- */
+function buildGrid(){
+  gridEl.innerHTML = '';
+  gridEl.style.gridTemplateColumns = `repeat(${COLS}, ${CELL}px)`;
+  cellEls = Array.from({length:ROWS},()=>Array(COLS));
+  for (let r=0;r<ROWS;r++){
+    for (let c=0;c<COLS;c++){
+      const d = document.createElement('div');
+      d.className = 'cell';
+      d.dataset.r = r; d.dataset.c = c;
+      gridEl.appendChild(d);
+      cellEls[r][c] = d;
+    }
+  }
+
+  robotEl = document.createElement('div');
+  robotEl.className = 'robot';
+  robotEl.innerHTML = '<span>🤖</span>';
+  gridEl.appendChild(robotEl);
+
+  goalIconEl = document.createElement('div');
+  goalIconEl.className = 'goal-icon';
+  goalIconEl.innerHTML = '<span>🏁</span>';
+  gridEl.appendChild(goalIconEl);
+
+  render();
+}
+
+/* Position an icon EXACTLY on a cell, accounting for border + gap */
+function placeIcon(el, r, c){
+  const left = BORDER + c*(CELL+GAP);
+  const top  = BORDER + r*(CELL+GAP);
+  el.style.left = left + 'px';
+  el.style.top  = top + 'px';
+  el.style.width = CELL + 'px';
+  el.style.height = CELL + 'px';
+}
+
+/* ---------- RENDER ---------- */
+function clearSearchVisuals(){
+  for (let r=0;r<ROWS;r++) for (let c=0;c<COLS;c++){
+    cellEls[r][c].classList.remove(
+      'explored-greedy','explored-bfsA','explored-bfsB','meet','path'
+    );
+  }
+}
+
+function render(){
+  for (let r=0;r<ROWS;r++) for (let c=0;c<COLS;c++){
+    const el = cellEls[r][c];
+    el.classList.toggle('wall', walls.has(key(r,c)));
+    el.classList.toggle('goal', r===goal.r && c===goal.c);
+  }
+  placeIcon(robotEl, start.r, start.c);
+  placeIcon(goalIconEl, goal.r, goal.c);
+}
+
+/* ---------- INTERACTIONS ---------- */
+let dragging = false, dragMode = null;
+
+gridEl.addEventListener('contextmenu', e => e.preventDefault());
+
+gridEl.addEventListener('mousedown', e => {
+  const cell = e.target.closest('.cell');
+  if (!cell) return;
+  const r = +cell.dataset.r, c = +cell.dataset.c;
+  if (e.button === 2){ dragging = true; dragMode='erase'; eraseWall(r,c); return; }
+  if (r===start.r && c===start.c){ dragging=true; dragMode='start'; return; }
+  if (r===goal.r && c===goal.c){ dragging=true; dragMode='goal'; return; }
+  dragging=true; dragMode='wall'; addWall(r,c);
+});
+
+gridEl.addEventListener('mousemove', e => {
+  if (!dragging) return;
+  const cell = e.target.closest('.cell');
+  if (!cell) return;
+  const r = +cell.dataset.r, c = +cell.dataset.c;
+  if (dragMode==='wall') addWall(r,c);
+  else if (dragMode==='erase') eraseWall(r,c);
+  else if (dragMode==='start') moveStart(r,c);
+  else if (dragMode==='goal') moveGoal(r,c);
+});
+window.addEventListener('mouseup', ()=>{ dragging=false; dragMode=null; });
+
+gridEl.addEventListener('touchstart', e => {
+  const t = e.touches[0];
+  const el = document.elementFromPoint(t.clientX,t.clientY);
+  const cell = el && el.closest('.cell');
+  if (!cell) return;
+  const r=+cell.dataset.r,c=+cell.dataset.c;
+  if (r===start.r&&c===start.c){dragging=true;dragMode='start';return;}
+  if (r===goal.r&&c===goal.c){dragging=true;dragMode='goal';return;}
+  dragging=true;dragMode='wall';addWall(r,c);
+  e.preventDefault();
+},{passive:false});
+gridEl.addEventListener('touchmove', e => {
+  if (!dragging) return;
+  const t = e.touches[0];
+  const el = document.elementFromPoint(t.clientX,t.clientY);
+  const cell = el && el.closest('.cell');
+  if (!cell) return;
+  const r=+cell.dataset.r,c=+cell.dataset.c;
+  if (dragMode==='wall') addWall(r,c);
+  else if (dragMode==='start') moveStart(r,c);
+  else if (dragMode==='goal') moveGoal(r,c);
+  e.preventDefault();
+},{passive:false});
+window.addEventListener('touchend', ()=>{dragging=false;dragMode=null;});
+
+function addWall(r,c){
+  if ((r===start.r&&c===start.c)||(r===goal.r&&c===goal.c)) return;
+  walls.add(key(r,c));
+  cellEls[r][c].classList.add('wall');
+}
+function eraseWall(r,c){
+  walls.delete(key(r,c));
+  cellEls[r][c].classList.remove('wall');
+}
+function moveStart(r,c){
+  if (isWall(r,c) || (r===goal.r&&c===goal.c)) return;
+  start = {r,c}; render();
+}
+function moveGoal(r,c){
+  if (isWall(r,c) || (r===start.r&&c===start.c)) return;
+  goal = {r,c}; render();
+}
+
+/* ---------- ALGORITHM 1: GREEDY BEST-FIRST (h only) ---------- */
+function greedyBestFirst(startNode, goalNode){
+  const t0 = performance.now();
+  const open = [];
+  const openSet = new Set();
+  const cameFrom = new Map();
+  const visited = new Set();
+  const explored = new Set();
+
+  open.push({node:startNode, h:manhattan(startNode,goalNode)});
+  openSet.add(key(startNode.r,startNode.c));
+
+  while (open.length){
+    open.sort((a,b)=>a.h-b.h);
+    const cur = open.shift().node;
+    const ck = key(cur.r,cur.c);
+    openSet.delete(ck);
+
+    if (visited.has(ck)) continue;
+    visited.add(ck);
+
+    if (cur.r===goalNode.r && cur.c===goalNode.c){
+      const path = reconstruct(cameFrom, cur);
+      return { found:true, path, visited:visited.size, explored:explored.size,
+               time:performance.now()-t0, exploredOrder:[...explored] };
+    }
+
+    explored.add(ck);
+
+    for (const nb of neighbors(cur.r,cur.c)){
+      const nk = key(nb.r,nb.c);
+      if (visited.has(nk)) continue;
+      if (!openSet.has(nk)){
+        cameFrom.set(nk, cur);
+        open.push({node:nb, h:manhattan(nb,goalNode)});
+        openSet.add(nk);
+      }
+    }
+  }
+  return { found:false, path:[], visited:visited.size, explored:explored.size,
+           time:performance.now()-t0, exploredOrder:[...explored] };
+}
+
+function reconstruct(cameFrom, cur){
+  const path = [cur];
+  let k = key(cur.r,cur.c);
+  while (cameFrom.has(k)){
+    cur = cameFrom.get(k);
+    path.push(cur);
+    k = key(cur.r,cur.c);
+  }
+  return path.reverse();
+}
+
+/* ---------- ALGORITHM 2: BIDIRECTIONAL BFS ---------- */
+function bidirectionalBFS(startNode, goalNode){
+  const t0 = performance.now();
+
+  if (startNode.r===goalNode.r && startNode.c===goalNode.c){
+    return { found:true, path:[startNode], visited:1, explored:1,
+             time:performance.now()-t0, exploredOrderA:[], exploredOrderB:[], meet:startNode };
+  }
+
+  const qS = [startNode], qG = [goalNode];
+  const visS = new Map(), visG = new Map();
+  visS.set(key(startNode.r,startNode.c), null);
+  visG.set(key(goalNode.r,goalNode.c), null);
+
+  const exploredS = new Set(), exploredG = new Set();
+  let meet = null;
+  let turn = 0;
+
+  while (qS.length && qG.length){
+    const fromStart = (turn % 2 === 0);
+    const queue = fromStart ? qS : qG;
+    const myVis = fromStart ? visS : visG;
+    const otherVis = fromStart ? visG : visS;
+    const myExplored = fromStart ? exploredS : exploredG;
+
+    const cur = queue.shift();
+    const ck = key(cur.r,cur.c);
+    myExplored.add(ck);
+
+    if (otherVis.has(ck)){ meet = cur; break; }
+
+    for (const nb of neighbors(cur.r,cur.c)){
+      const nk = key(nb.r,nb.c);
+      if (myVis.has(nk)) continue;
+      myVis.set(nk, cur);
+      queue.push(nb);
+      if (otherVis.has(nk)){ meet = nb; break; }
+    }
+    if (meet) break;
+    turn++;
+  }
+
+  const visitedCount = visS.size + visG.size;
+  if (!meet){
+    return { found:false, path:[], visited:visitedCount,
+             explored:exploredS.size+exploredG.size, time:performance.now()-t0,
+             exploredOrderA:[...exploredS], exploredOrderB:[...exploredG], meet:null };
+  }
+
+  const pathStart = [];
+  let cur = meet;
+  while (cur){ pathStart.push(cur); cur = visS.get(key(cur.r,cur.c)); }
+  pathStart.reverse();
+
+  const pathGoal = [];
+  cur = visG.get(key(meet.r,meet.c));
+  while (cur){ pathGoal.push(cur); cur = visG.get(key(cur.r,cur.c)); }
+
+  const path = pathStart.concat(pathGoal);
+
+  return { found:true, path, visited:visitedCount,
+           explored:exploredS.size+exploredG.size, time:performance.now()-t0,
+           exploredOrderA:[...exploredS], exploredOrderB:[...exploredG], meet };
+}
+
+/* ---------- PATH VALIDATION ---------- */
+function isPathValid(path){
+  if (!path || !path.length) return false;
+  for (let i=0;i<path.length;i++){
+    if (isWall(path[i].r,path[i].c)) return false;
+    if (i>0){
+      const dr = Math.abs(path[i].r-path[i-1].r);
+      const dc = Math.abs(path[i].c-path[i-1].c);
+      if (dr+dc !== 1) return false;
+    }
+  }
+  return true;
+}
+
+/* ---------- SEARCH VISUALIZATION ---------- */
+function cancelSearchAnimations(){
+  searchAnimations.forEach(t=>clearTimeout(t));
+  searchAnimations = [];
+}
+
+function visualizeExplored(order, cls, delay){
+  order.forEach((k,i)=>{
+    const [r,c] = k.split(',').map(Number);
+    const t = setTimeout(()=>{
+      if (!cellEls[r][c].classList.contains('wall')) cellEls[r][c].classList.add(cls);
+    }, i*delay);
+    searchAnimations.push(t);
+  });
+}
+
+function visualizePath(path, delay){
+  path.forEach((p,i)=>{
+    const t = setTimeout(()=>{
+      const el = cellEls[p.r][p.c];
+      if (!el.classList.contains('wall')) el.classList.add('path');
+    }, i*delay);
+    searchAnimations.push(t);
+  });
+}
+
+/* ---------- RUN SEARCH ---------- */
+let lastGreedyResult = null, lastBfsResult = null;
+
+function resetResultsUI(){
+  ['g-time','g-visited','g-explored','g-path','g-reached','g-optimal',
+   'b-time','b-visited','b-explored','b-path','b-reached','b-optimal']
+   .forEach(id=>document.getElementById(id).textContent='—');
+  ['g-reached','b-reached','g-optimal','b-optimal'].forEach(id=>{
+    document.getElementById(id).className='v';
+  });
+}
+
+function runSearch(){
+  cancelSearchAnimations();
+  if (animation && animation.timer) clearTimeout(animation.timer);
+  animation = null;
+  clearSearchVisuals();
+  resetResultsUI();
+  lastGreedyResult = null; lastBfsResult = null;
+
+  const startNode = {r:start.r,c:start.c};
+  const goalNode  = {r:goal.r,c:goal.c};
+
+  statusEl.innerHTML = '<span class="spinner"></span>Running search…';
+
+  setTimeout(()=>{
+    if (currentAlgo === 'greedy' || currentAlgo === 'both'){
+      lastGreedyResult = greedyBestFirst(startNode, goalNode);
+      if (currentAlgo === 'greedy'){
+        updateResultCard('g', lastGreedyResult, 'greedy');
+        visualizeExplored(lastGreedyResult.exploredOrder, 'explored-greedy', 12);
+        if (lastGreedyResult.found) visualizePath(lastGreedyResult.path, 18);
+      }
+    }
+    if (currentAlgo === 'bfs' || currentAlgo === 'both'){
+      lastBfsResult = bidirectionalBFS(startNode, goalNode);
+    }
+
+    if (currentAlgo === 'both'){
+      // update cards only after both exist, so Optimal? is accurate
+      if (lastGreedyResult) updateResultCard('g', lastGreedyResult, 'greedy');
+      if (lastBfsResult)   updateResultCard('b', lastBfsResult, 'bfs');
+      if (lastGreedyResult){
+        visualizeExplored(lastGreedyResult.exploredOrder, 'explored-greedy', 12);
+        if (lastGreedyResult.found) visualizePath(lastGreedyResult.path, 18);
+      }
+      if (lastBfsResult){
+        visualizeExplored(lastBfsResult.exploredOrderA, 'explored-bfsA', 12);
+        visualizeExplored(lastBfsResult.exploredOrderB, 'explored-bfsB', 12);
+        if (lastBfsResult.found && lastBfsResult.meet){
+          const t = setTimeout(()=>{
+            cellEls[lastBfsResult.meet.r][lastBfsResult.meet.c].classList.add('meet');
+          }, 500);
+          searchAnimations.push(t);
+        }
+      }
+    }
+    else if (currentAlgo === 'bfs'){
+      updateResultCard('b', lastBfsResult, 'bfs');
+      visualizeExplored(lastBfsResult.exploredOrderA, 'explored-bfsA', 12);
+      visualizeExplored(lastBfsResult.exploredOrderB, 'explored-bfsB', 12);
+      if (lastBfsResult.found){
+        visualizePath(lastBfsResult.path, 18);
+        if (lastBfsResult.meet){
+          const t = setTimeout(()=>{
+            cellEls[lastBfsResult.meet.r][lastBfsResult.meet.c].classList.add('meet');
+          }, 500);
+          searchAnimations.push(t);
+        }
+      }
+    }
+
+    let msg = '';
+    if (currentAlgo==='greedy')
+      msg = lastGreedyResult.found ? '✅ Greedy found a path.' : '❌ Greedy: no path exists.';
+    else if (currentAlgo==='bfs')
+      msg = lastBfsResult.found ? '✅ Bidirectional BFS found a path.' : '❌ Bidirectional BFS: no path exists.';
+    else {
+      const g = lastGreedyResult.found, b = lastBfsResult.found;
+      msg = (g && b) ? '✅ Both algorithms found paths — compare results above.' :
+            (!g && !b) ? '❌ No path exists for either algorithm.' :
+            (g ? '⚠️ Only Greedy found a path.' : '⚠️ Only Bi-BFS found a path.');
+    }
+    statusEl.textContent = msg;
+  }, 30);
+}
+
+function updateResultCard(prefix, res, algo){
+  document.getElementById(prefix+'-time').textContent = res.time.toFixed(3)+' ms';
+  document.getElementById(prefix+'-visited').textContent = res.visited;
+  document.getElementById(prefix+'-explored').textContent = res.explored;
+  document.getElementById(prefix+'-path').textContent = res.found ? (res.path.length-1) : '—';
+  const reachedEl = document.getElementById(prefix+'-reached');
+  reachedEl.textContent = res.found ? 'Yes' : 'No';
+  reachedEl.className = 'v ' + (res.found ? 'ok' : 'bad');
+
+  const optimalEl = document.getElementById(prefix+'-optimal');
+  if (!res.found){
+    optimalEl.textContent = '—'; optimalEl.className = 'v';
+  } else if (algo === 'bfs'){
+    optimalEl.textContent = 'Yes'; optimalEl.className = 'v ok';
+  } else {
+    let opt = 'Unknown';
+    if (lastBfsResult && lastBfsResult.found){
+      opt = (res.path.length === lastBfsResult.path.length) ? 'Yes' : 'No';
+    }
+    optimalEl.textContent = opt;
+    optimalEl.className = 'v ' + (opt==='Yes'?'ok':opt==='No'?'bad':'');
+  }
+}
+
+/* ---------- ROBOT ANIMATION ---------- */
+function animateRobot(){
+  if (animation && animation.timer) clearTimeout(animation.timer);
+  cancelSearchAnimations();
+
+  let path = null;
+  if (currentAlgo === 'greedy' && lastGreedyResult && lastGreedyResult.found) path = lastGreedyResult.path;
+  else if (currentAlgo === 'bfs' && lastBfsResult && lastBfsResult.found) path = lastBfsResult.path;
+  else if (currentAlgo === 'both'){
+    path = (lastBfsResult && lastBfsResult.found) ? lastBfsResult.path :
+           (lastGreedyResult && lastGreedyResult.found) ? lastGreedyResult.path : null;
+  }
+
+  if (!path || !path.length){
+    statusEl.textContent = '⚠️ No valid path to animate. Run the search first.';
+    return;
+  }
+  if (!isPathValid(path)){
+    statusEl.textContent = '❌ Path validation failed — refusing to animate.';
+    return;
+  }
+
+  // Ensure the path is drawn before the robot walks it
+  clearSearchVisuals();
+  visualizePath(path, 10);
+
+  // Put robot back on start cell (instantly, no transition)
+  robotEl.style.transition = 'none';
+  placeIcon(robotEl, path[0].r, path[0].c);
+  void robotEl.offsetWidth;
+  robotEl.style.transition = 'left .12s linear, top .12s linear';
+
+  const speed = +document.getElementById('speed').value;
+  const interval = Math.max(20, 600 / speed);
+
+  animation = { path, index:0, paused:false, timer:null, interval };
+
+  function step(){
+    if (!animation || animation.paused) return;
+    if (animation.index >= animation.path.length-1){
+      statusEl.textContent = '🤖 Robot reached the goal!';
+      return;
+    }
+    animation.index++;
+    const p = animation.path[animation.index];
+    placeIcon(robotEl, p.r, p.c);
+    animation.timer = setTimeout(step, animation.interval);
+  }
+  step();
+  statusEl.textContent = '🤖 Robot navigating…';
+}
+
+function pauseAnimation(){
+  if (animation){ animation.paused = true; statusEl.textContent='⏸ Paused'; }
+}
+function resumeAnimation(){
+  if (animation && animation.paused){
+    animation.paused = false;
+    statusEl.textContent = '⏯ Resumed';
+    (function step(){
+      if (!animation || animation.paused) return;
+      if (animation.index >= animation.path.length-1){
+        statusEl.textContent='🤖 Robot reached the goal!'; return;
+      }
+      animation.index++;
+      const p = animation.path[animation.index];
+      placeIcon(robotEl, p.r, p.c);
+      animation.timer = setTimeout(step, animation.interval);
+    })();
+  }
+}
+
+/* ---------- RESET / CLEAR / RANDOM ---------- */
+function resetAll(){
+  cancelSearchAnimations();
+  if (animation && animation.timer) clearTimeout(animation.timer);
+  animation = null;
+  clearSearchVisuals();
+  resetResultsUI();
+  lastGreedyResult = null; lastBfsResult = null;
+  robotEl.style.transition='none';
+  render();
+  statusEl.textContent = '↺ Reset. Ready.';
+}
+
+function clearMaze(){
+  walls.clear();
+  resetAll();
+  statusEl.textContent = '🧹 Maze cleared.';
+}
+
+function generateRandomMaze(difficulty='medium'){
+  walls.clear();
+  const density = difficulty==='easy'?0.18:difficulty==='hard'?0.32:0.24;
+  for (let r=0;r<ROWS;r++) for (let c=0;c<COLS;c++){
+    if ((r===start.r&&c===start.c)||(r===goal.r&&c===goal.c)) continue;
+    if (Math.random() < density) walls.add(key(r,c));
+  }
+  ensureOpenNeighbor(start);
+  ensureOpenNeighbor(goal);
+  resetAll();
+  statusEl.textContent = `🎲 Random maze generated (${difficulty}).`;
+}
+
+function ensureOpenNeighbor(p){
+  const ns = neighbors(p.r,p.c);
+  if (ns.length === 0){
+    const dirs=[[-1,0],[1,0],[0,-1],[0,1]].sort(()=>Math.random()-0.5);
+    for (const [dr,dc] of dirs){
+      const nr=p.r+dr, nc=p.c+dc;
+      if (inBounds(nr,nc) && !((nr===start.r&&nc===start.c)||(nr===goal.r&&nc===goal.c))){
+        walls.delete(key(nr,nc));
+        return;
+      }
+    }
+  }
+}
+
+/* ---------- PRESET MAZES ---------- */
+function applyPreset(name){
+  walls.clear();
+  start = {r:1,c:1};
+  goal  = {r:ROWS-2,c:COLS-2};
+
+  if (name==='empty'){ /* nothing */ }
+  else if (name==='corridor'){
+    for (let r=0;r<ROWS;r++){
+      if (r===Math.floor(ROWS/2)) continue;
+      walls.add(key(r, Math.floor(COLS/2)));
+    }
+  }
+  else if (name==='maze1'){
+    for (let r=2;r<ROWS-2;r+=2)
+      for (let c=2;c<COLS-2;c++)
+        if (Math.random()<0.55) walls.add(key(r,c));
+    ensureOpenNeighbor(start); ensureOpenNeighbor(goal);
+  }
+  else if (name==='maze2'){
+    for (let r=0;r<ROWS;r++) for (let c=0;c<COLS;c++){
+      if ((r===start.r&&c===start.c)||(r===goal.r&&c===goal.c)) continue;
+      if (Math.random()<0.32) walls.add(key(r,c));
+    }
+    ensureOpenNeighbor(start); ensureOpenNeighbor(goal);
+  }
+  else if (name==='maze3'){
+    for (let r=3;r<ROWS-3;r+=4)
+      for (let c=3;c<COLS-3;c+=4) walls.add(key(r,c));
+  }
+  else if (name==='unreachable'){
+    const col = COLS-2;
+    for (let r=0;r<ROWS;r++) walls.add(key(r,col));
+    goal = {r:1,c:COLS-1};
+  }
+  else if (name==='near'){
+    start = {r:5,c:5};
+    goal  = {r:5,c:8};
+  }
+
+  walls.delete(key(start.r,start.c));
+  walls.delete(key(goal.r,goal.c));
+
+  resetAll();
+  statusEl.textContent = `📦 Preset loaded: ${name}`;
+}
+
+/* ---------- EVENT WIRING ---------- */
+document.getElementById('algoSeg').addEventListener('click', e => {
+  const btn = e.target.closest('button');
+  if (!btn) return;
+  currentAlgo = btn.dataset.algo;
+  document.querySelectorAll('#algoSeg button').forEach(b=>b.classList.toggle('active', b===btn));
+  resetAll();
+});
+
+document.getElementById('btnStart').addEventListener('click', runSearch);
+document.getElementById('btnAnimate').addEventListener('click', animateRobot);
+document.getElementById('btnPause').addEventListener('click', pauseAnimation);
+document.getElementById('btnResume').addEventListener('click', resumeAnimation);
+document.getElementById('btnReset').addEventListener('click', resetAll);
+document.getElementById('btnClear').addEventListener('click', clearMaze);
+document.getElementById('btnRandom').addEventListener('click', ()=>{
+  generateRandomMaze(document.getElementById('difficulty').value);
+});
+document.getElementById('preset').addEventListener('change', e => {
+  if (e.target.value){ applyPreset(e.target.value); e.target.value=''; }
+});
+
+/* ---------- INIT ---------- */
+buildGrid();
+render();
+</script>
+</body>
+</html>
